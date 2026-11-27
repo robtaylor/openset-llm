@@ -4,8 +4,19 @@ All notable changes to openset-llm. Dates are YYYY-MM-DD.
 
 ## Unreleased
 
+Added
+
+- macOS on Apple Silicon: `./install.sh` builds the pinned fork with this repo's patches and Metal, and `./serve` runs
+  the model on the GPU with agent-loop resume. Measured on an M4 (16 GB): an agent step with a 4.4k-token prompt and a
+  new last message takes 7.1–7.7 s instead of 152–176 s, and 7.0 s after a server restart; decoding 6.8 tok/s.
+  Speculation is off by default there (2.8 tok/s with `--spec`); `--kv8`, `--kv6` and `--kv5` are refused. Needs 16 GB
+  and bash 4 or newer (`brew install bash`). `./start` and `bench/quick.sh` work on a Mac too. See "Run it locally" in
+  the README.
+
 Fixed
 
+- `bench/quick.sh` cut the server mode short when it held parentheses: `speculation: on (lower-memory mode)` printed
+  as `lower-memory mode)`, and `resume: on (shared prefix)` with `--multi` as `shared prefix)`.
 - Installer: a model download that is not a model file (a sign-in or error page sent by a proxy, mirror or captive
   network) is now refused with a clear message, not installed as the model (#147, fixes #146).
 
