@@ -51,9 +51,11 @@ class QuickBenchmarkTest(unittest.TestCase):
                 proc.wait()
 
     def test_failed_measurement_fails_without_a_success_report(self):
-        code, stdout, _ = self.run_quick(True)
+        code, stdout, stderr = self.run_quick(True)
         self.assertNotEqual(code, 0)
         self.assertNotIn("openset-llm quick check", stdout)
+        # the server log goes away with quick.sh, so a failed request shows its end first
+        self.assertIn("serving on test (synthetic mode)", stderr)
 
     def test_two_successful_arms_keep_both_rows(self):
         code, stdout, stderr = self.run_quick(False, plain=True)

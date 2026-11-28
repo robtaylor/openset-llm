@@ -23,8 +23,10 @@ HF=${HF_ENDPOINT:-https://huggingface.co}
 BASE_REPO=prism-ml/Ternary-Bonsai-2-27B-gguf;  BASE_FILE=Ternary-Bonsai-2-27B-PTQ1_0.gguf
 MTP_REPO=unsloth/Qwen3.8-27B-GGUF;             MTP_FILE=MTP/mtp-Qwen3.8-27B-Q4_0.gguf
 MIN_RAM_KB=7600000      # an "8 GB" machine reports ~7.6-8.1 GB; the server's resident set is ~7.0 GB
-MIN_MAC_RAM_KB=15000000
-MIN_DISK_GB=15          # base 6.0 + MTP sidecar 1.4 + grafted model 6.2 at peak, + the build
+# OPENSET_LLM_MIN_MAC_RAM_KB lowers the Mac memory floor; for CI on 14 GB GitHub macOS runners, not for daily use
+MIN_MAC_RAM_KB=${OPENSET_LLM_MIN_MAC_RAM_KB:-15000000}
+DISK_BASE_GB=9          # base model 6.0 + the build
+DISK_MTP_GB=6           # + MTP sidecar 1.4 + grafted model 6.2 at peak, less the base it replaces
 
 PORTABLE=0; BIN_URL=${OPENSET_LLM_BIN_URL:-}; MTP=1; CHECK_ONLY=0; MODEL_ONLY=0; PREBUILT=0; ENGINE_ID_ONLY=0
 RELEASE_URL=${OPENSET_LLM_RELEASE_URL:-https://github.com/opensetlabs/openset-llm/releases/latest/download}
@@ -102,6 +104,7 @@ if [ "$OS" = Darwin ] && [ -n "$BIN_URL" ]; then die "--bin-url takes Linux bina
 # ---------------------------------------------------------------- RAM / disk check
 if [ "$OS" = Darwin ]; then
   mem_kb=$(( $(sysctl -n hw.memsize) / 1024 ))
+  case $MIN_MAC_RAM_KB in ''|*[!0-9]*) echo "OPENSET_LLM_MIN_MAC_RAM_KB must be a number of KiB" >&2; exit 2 ;; esac
   min_ram_kb=$MIN_MAC_RAM_KB
 else
   mem_kb=$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)
@@ -123,7 +126,7 @@ fi
 mkdir -p "$PREFIX"/{bin,models}
 free_gb=$(df -Pk "$PREFIX/models/" | awk 'NR==2 {print int($4/1048576)}')
 have_gb=$(du -skL "$PREFIX/models" | awk '{print int($1/1048576)}')   # already-downloaded parts count
-need=$((MIN_DISK_GB - have_gb)); [ "$need" -lt 2 ] && need=2
+need=$((DISK_BASE_GB + MTP * DISK_MTP_GB - have_gb)); [ "$need" -lt 2 ] && need=2
 [ "$free_gb" -ge "$need" ] || die "need ~${need} GB free disk under $PREFIX (found ${free_gb} GB). Set OPENSET_LLM_HOME to put it elsewhere."
 
 # ---------------------------------------------------------------- tools

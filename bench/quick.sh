@@ -43,7 +43,8 @@ arm() {   # arm <label> <serve args...>: one server, NP prompts, one result line
     sleep 1
   done
   LABEL=$label MODE=$(grep -m1 '^serving on' "$LOG" | sed 's/^[^(]*(\(.*\))$/\1/') \
-  python3 - "$HERE/bench/prompts24.jsonl" "$PORT" "$NP" "$NTOK" <<'PY'
+  python3 - "$HERE/bench/prompts24.jsonl" "$PORT" "$NP" "$NTOK" <<'PY' \
+    || { echo "a request failed; the server's last lines:" >&2; tail -40 "$LOG" >&2; exit 1; }
 import json, os, statistics as st, sys, urllib.request
 path, port, n, ntok = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
 P = [json.loads(l) for l in open(path)]

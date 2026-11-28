@@ -1,0 +1,113 @@
+name: macos-speed
+# Builds the engine with Metal on an Apple Silicon runner, then runs bench/quick.sh and puts its
+# token speeds in the job summary. macos-15-xlarge is a paid larger runner (M2 Pro, 14 GB, ~$0.16/min),
+# so this runs only when the engine, the server or the benchmark changes, or by hand.
+on:
+  workflow_dispatch:
+    inputs:
+      prompts:
+        description: prompts per row (bench/quick.sh --prompts; empty = its default)
+      tokens:
+        description: tokens per prompt (bench/quick.sh --tokens; empty = its default)
+  push:
+    branches: [main]
+    paths: &speed-paths
+      - install.sh
+      - serve
+      - patches/**
+      - kernels/**
+      - bench/quick.sh
+      - bench/prompts24.jsonl
+      - .github/workflows/macos-speed.yml
+  pull_request:
+    paths: *speed-paths
+concurrency:
+  group: macos-speed-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  speed:
+    # pull requests from forks would bill the larger runner to this repo: same-repo branches only
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: macos-15-xlarge
+    timeout-minutes: 40
+    env:
+      # the runner has 14 GB (15032385536 bytes); install.sh asks for 16 GB by default
+      OPENSET_LLM_MIN_MAC_RAM_KB: "14000000"
+      PROMPTS: ${{ inputs.prompts }}
+      TOKENS: ${{ inputs.tokens }}
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - name: bash 4 or newer
+        run: |
+          command -v brew >/dev/null
+          brew list bash >/dev/null 2>&1 || brew install bash
+          echo "$(brew --prefix)/bin" >> "$GITHUB_PATH"
+      - name: Machine
+        run: |
+          bash --version | head -1
+          sysctl -n machdep.cpu.brand_string hw.memsize hw.ncpu
+          system_profiler SPDisplaysDataType | sed -n '/Chipset Model/,/Metal/p'
+          df -h ~
+      - name: Model cache key (from the model install.sh downloads)
+        id: keys
+        run: |
+          model=$(grep -m1 '^BASE_REPO=' install.sh | sed -E 's/^BASE_REPO=([^;]+);[[:space:]]*BASE_FILE=(.*)$/\1\/\2/')
+          case $model in ''|*BASE_*) echo "could not read BASE_REPO / BASE_FILE from install.sh" >&2; exit 1 ;; esac
+          echo "model=model-no-mtp-${model//\//-}" >> "$GITHUB_OUTPUT"
+      - name: Restore engine
+        id: engine
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.openset-llm/bin
+          # the same inputs as install.sh's .stamp (FORK_SHA lives in install.sh), so the build is skipped
+          # exactly when the key hits
+          key: engine-macos-${{ runner.arch }}-${{ hashFiles('install.sh', 'patches/**', 'kernels/**') }}
+      - name: Restore model
+        id: model
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.openset-llm/models
+          key: ${{ steps.keys.outputs.model }}
+      - name: Install (build with Metal, download the model)
+        # --no-mtp: ./serve keeps speculation off on a Mac anyway, and the MTP graft needs 15 GB of disk at its peak
+        run: bash ./install.sh --no-mtp
+      - name: What install.sh left to cache
+        id: have
+        if: always()
+        run: |
+          [ -x ~/.openset-llm/bin/llama-server ] && echo engine=true >> "$GITHUB_OUTPUT"
+          [ -f ~/.openset-llm/models/model.gguf ] && echo model=true >> "$GITHUB_OUTPUT"
+          true
+      - name: Save engine
+        if: always() && steps.engine.outputs.cache-hit != 'true' && steps.have.outputs.engine == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.openset-llm/bin
+          key: ${{ steps.engine.outputs.cache-primary-key }}
+      - name: Save model
+        # the model is ~6 GB of the repo's 10 GB cache: save it from main only, where every branch can restore it
+        if: always() && github.ref == 'refs/heads/main' && steps.model.outputs.cache-hit != 'true' && steps.have.outputs.model == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.openset-llm/models
+          key: ${{ steps.model.outputs.cache-primary-key }}
+      - name: Token speeds (bench/quick.sh)
+        timeout-minutes: 20
+        run: |
+          set -o pipefail
+          case $PROMPTS$TOKENS in *[!0-9]*) echo "prompts and tokens must be numbers" >&2; exit 2 ;; esac
+          bash bench/quick.sh ${PROMPTS:+--prompts "$PROMPTS"} ${TOKENS:+--tokens "$TOKENS"} | tee speeds.md
+          grep -q '^| ./serve |' speeds.md
+          cat speeds.md >> "$GITHUB_STEP_SUMMARY"
+      - name: GPU the engine sees (on failure)
+        if: failure() && steps.have.outputs.engine == 'true'
+        run: ~/.openset-llm/bin/llama-server --list-devices 2>&1 | tail -20
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-speeds
+          path: speeds.md
+          if-no-files-found: ignore

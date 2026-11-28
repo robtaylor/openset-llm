@@ -59,9 +59,12 @@ class MacosPaths(unittest.TestCase):
         env.update(fixtures)
         return env
 
-    def check(self, *args, **fixtures):
-        return subprocess.run([BASH, str(ROOT / 'install.sh'), '--check', *args], env=self.env(**fixtures),
+    def install(self, *args, **fixtures):
+        return subprocess.run([BASH, str(ROOT / 'install.sh'), *args], env=self.env(**fixtures),
                               text=True, capture_output=True, timeout=30)
+
+    def check(self, *args, **fixtures):
+        return self.install('--check', *args, **fixtures)
 
     def serve(self, *args, **fixtures):
         return subprocess.run([BASH, str(ROOT / 'serve'), '--no-resume', *args], env=self.env(**fixtures),
@@ -87,6 +90,29 @@ class MacosPaths(unittest.TestCase):
         result = self.check(FIXTURE_MEM_BYTES='8589934592')
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('at least 16 GB', result.stdout + result.stderr)
+
+    def test_ci_can_lower_the_memory_floor(self):
+        # 14 GB GitHub macOS runners report 15032385536 bytes, under the default floor
+        runner = {'FIXTURE_MEM_BYTES': '15032385536'}
+        self.assertNotEqual(self.check(**runner).returncode, 0)
+        result = self.check(**runner, OPENSET_LLM_MIN_MAC_RAM_KB='13000000')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_memory_floor_override_must_be_a_number(self):
+        result = self.check(OPENSET_LLM_MIN_MAC_RAM_KB='14GB')
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('must be a number of KiB', result.stderr)
+
+    def test_no_mtp_needs_less_free_disk(self):
+        # 10 GB free: short of the 15 GB the MTP graft peaks at, enough for the base model alone
+        self.script('df', '#!/bin/sh\n'
+                          'echo "Filesystem 1024-blocks Used Available Capacity Mounted"\n'
+                          'echo "/dev/disk1 100000000 0 10485760 10% /"\n')
+        with_mtp = self.install('--model-only')
+        self.assertNotEqual(with_mtp.returncode, 0)
+        self.assertIn('need ~15 GB free disk', with_mtp.stderr)
+        without = self.install('--model-only', '--no-mtp')
+        self.assertEqual(without.returncode, 0, without.stderr)
 
     def test_check_rejects_portable_on_a_mac(self):
         result = self.check('--portable')
